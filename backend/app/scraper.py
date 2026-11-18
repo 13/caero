@@ -41,11 +41,19 @@ FAILURE_UNPARSEABLE = "unparseable"  # selector matched, text wasn't a price
 async def _is_unavailable(page: Page) -> bool:
     """Detect an explicit "product unavailable" state (Amazon-style pages).
 
-    Returns True only on a positive unavailability signal — the availability box
-    says so AND there's no active buy box — so it stays a no-op for sites that
-    don't render these markers and for in-stock products.
+    Returns True only on a positive unavailability signal and no active buy box,
+    so it stays a no-op for sites that don't render these markers and for
+    in-stock products. Two signals count:
+
+    - the availability box says the product is unavailable;
+    - "no featured offer": the buy box only offers "See all buying options",
+      with no add-to-cart button and no core price block. The page then has no
+      price of its own, and the fallbacks would pick up a recommendation
+      carousel's price (another product's ``data-price``).
     """
     try:
+        if await _has_no_featured_offer(page):
+            return True
         avail = await page.query_selector("#availability")
         if avail is None:
             return False
@@ -61,12 +69,25 @@ async def _is_unavailable(page: Page) -> bool:
             return False
         # Confirm there's no purchasable buy box, to avoid false positives where
         # the unavailable text refers to one shipping option but the item sells.
-        buy_box = await page.query_selector(
-            "#add-to-cart-button, #buy-now-button, #addToCart_feature_div input[name='submit.add-to-cart']"
-        )
-        return buy_box is None
+        return await page.query_selector(_AMAZON_BUY_BUTTONS) is None
     except Exception:
         return False
+
+
+_AMAZON_BUY_BUTTONS = (
+    "#add-to-cart-button, #buy-now-button, #addToCart_feature_div input[name='submit.add-to-cart']"
+)
+_AMAZON_CORE_PRICE = "#corePrice_feature_div, #corePriceDisplay_desktop_feature_div"
+
+
+async def _has_no_featured_offer(page: Page) -> bool:
+    # Positive marker first: a missing buy button alone could just mean the buy
+    # box hasn't rendered yet.
+    if await page.query_selector("#buybox-see-all-buying-choices") is None:
+        return False
+    if await page.query_selector(_AMAZON_BUY_BUTTONS) is not None:
+        return False
+    return await page.query_selector(_AMAZON_CORE_PRICE) is None
 
 
 async def _try_ld_json(page: Page) -> tuple[float | None, str | None]:
@@ -116,16 +137,37 @@ async def _try_itemprop(page: Page) -> tuple[float | None, str | None]:
     return None, None
 
 
+# data-price attributes not inside another product's block: carousels and
+# recommendation lists, or (Amazon) a [data-asin] block for a different ASIN
+# than the one in the page URL.
+_DATA_PRICE_JS = """() => {
+  const foreign = '.a-carousel, .a-carousel-card, [class*="carousel" i], [id*="carousel" i],'
+    + ' [class*="recommend" i], [id*="recommend" i]';
+  const href = window.location.href;
+  return Array.from(document.querySelectorAll('[data-price]'))
+    .filter(el => !el.closest(foreign))
+    .filter(el => {
+      const owner = el.closest('[data-asin]');
+      const asin = owner && owner.getAttribute('data-asin');
+      return !asin || href.includes(asin);
+    })
+    .map(el => el.getAttribute('data-price'));
+}"""
+
+
 async def _try_data_price(page: Page) -> float | None:
+    """Last-resort fallback: a page-wide ``data-price`` attribute.
+
+    Product pages also carry data-price on recommendation cards for *other*
+    products, so those are skipped, and the result is only trusted when every
+    remaining value agrees. Otherwise no price beats someone else's price.
+    """
     try:
-        el = await page.query_selector("[data-price]")
-        if el:
-            val = await el.get_attribute("data-price")
-            if val:
-                return parse_price(val)
+        values = await page.evaluate(_DATA_PRICE_JS)
     except Exception:
-        pass
-    return None
+        return None
+    prices = {p for v in values or [] if v and (p := parse_price(v)) is not None}
+    return prices.pop() if len(prices) == 1 else None
 
 
 async def scrape_price(

@@ -19,12 +19,26 @@ class FakeElement:
         return self._text
 
     async def get_attribute(self, _name):
-        return None
+        return self._text
 
 
 class FakePage:
-    def __init__(self, *, selector_text=None, ld_json=None, availability=None, goto_error=None):
+    def __init__(
+        self,
+        *,
+        selector_text=None,
+        ld_json=None,
+        availability=None,
+        goto_error=None,
+        elements=None,
+        data_prices=None,
+    ):
         self.selector_text = selector_text
+        # Extra elements by exact selector string, e.g. {"[data-price]": "343.00"}.
+        self.elements = elements or {}
+        # What the data-price fallback's page script would return (already
+        # filtered for other products' blocks).
+        self.data_prices = data_prices or []
         self.ld_json = ld_json
         self.availability = availability
         self.goto_error = goto_error
@@ -47,6 +61,8 @@ class FakePage:
     async def query_selector(self, selector):
         if selector == "#availability" and self.availability:
             return FakeElement(self.availability)
+        if selector in self.elements:
+            return FakeElement(self.elements[selector])
         return None
 
     async def query_selector_all(self, selector):
@@ -54,7 +70,9 @@ class FakePage:
             return [FakeElement(json.dumps(self.ld_json))]
         return []
 
-    async def evaluate(self, _js):
+    async def evaluate(self, js):
+        if js == scraper._DATA_PRICE_JS:
+            return self.data_prices
         return self.url
 
     async def close(self):
@@ -113,6 +131,59 @@ async def test_unavailable_page():
     result = await scrape(FakePage(selector_text="9.99", availability="Currently unavailable."))
     assert result.price is None
     assert result.error == scraper.FAILURE_UNAVAILABLE
+
+
+SEE_ALL_BUYING = "#buybox-see-all-buying-choices"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_amazon_no_featured_offer_is_unavailable():
+    # Buy box offers only "See all buying options"; the sole data-price on the
+    # page belongs to a recommendation carousel (another product). Must not be
+    # recorded as this product's price.
+    page = FakePage(
+        elements={SEE_ALL_BUYING: "Visualizza tutte le opzioni di acquisto"}, data_prices=["343.00"]
+    )
+    result = await scrape(page)
+    assert result.price is None
+    assert result.error == scraper.FAILURE_UNAVAILABLE
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_see_all_buying_with_buy_button_still_scrapes():
+    page = FakePage(
+        selector_text="399,00€",
+        elements={SEE_ALL_BUYING: "See all buying options", scraper._AMAZON_BUY_BUTTONS: ""},
+    )
+    result = await scrape(page)
+    assert result.price == 399.0
+    assert result.source == "selector"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_see_all_buying_with_core_price_still_scrapes():
+    page = FakePage(
+        selector_text="399,00€",
+        elements={SEE_ALL_BUYING: "See all buying options", scraper._AMAZON_CORE_PRICE: "399,00€"},
+    )
+    result = await scrape(page)
+    assert result.price == 399.0
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_data_price_fallback_single_value():
+    result = await scrape(FakePage(data_prices=["12.50", "12.50"]))
+    assert result.price == 12.5
+    assert result.source == "data_price"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_data_price_fallback_conflicting_values_is_no_match():
+    # Several different data-price values: no way to tell which is this
+    # product's, so report no price rather than guess.
+    result = await scrape(FakePage(data_prices=["9.99", "17.98"]))
+    assert result.price is None
+    assert result.error == scraper.FAILURE_NO_MATCH
 
 
 @pytest.mark.asyncio(loop_scope="session")
