@@ -180,7 +180,7 @@ wheels = [
 
 [[package]]
 name = "caero"
-version = "1.15.2"
+version = "1.15.3"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },
