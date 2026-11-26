@@ -50,9 +50,14 @@ async def _is_unavailable(page: Page) -> bool:
       with no add-to-cart button and no core price block. The page then has no
       price of its own, and the fallbacks would pick up a recommendation
       carousel's price (another product's ``data-price``).
+    - only used offers: the buy box lists used offers and no new one. Amazon
+      renders the core price block inside the used row, so the selector would
+      record a used price as the product's price.
     """
     try:
         if await _has_no_featured_offer(page):
+            return True
+        if await page.evaluate(_ONLY_USED_OFFERS_JS) is True:
             return True
         avail = await page.query_selector("#availability")
         if avail is None:
@@ -78,6 +83,22 @@ _AMAZON_BUY_BUTTONS = (
     "#add-to-cart-button, #buy-now-button, #addToCart_feature_div input[name='submit.add-to-cart']"
 )
 _AMAZON_CORE_PRICE = "#corePrice_feature_div, #corePriceDisplay_desktop_feature_div"
+
+
+# A used-offer row (#usedAccordionRow in the buy box, #apex_desktop_usedAccordionRow
+# in the center column) with no buy button and no core price block outside the
+# used rows: there is no new offer, only used ones.
+_ONLY_USED_OFFERS_JS = (
+    """() => {
+  const used = '[id$="usedAccordionRow"]';
+  if (!document.querySelector('#usedAccordionRow')) return false;
+  const outsideUsed = sel =>
+    Array.from(document.querySelectorAll(sel)).some(el => !el.closest(used));
+  return !outsideUsed(BUY_BUTTONS) && !outsideUsed(CORE_PRICE);
+}"""
+    .replace("BUY_BUTTONS", repr(_AMAZON_BUY_BUTTONS))
+    .replace("CORE_PRICE", repr(_AMAZON_CORE_PRICE))
+)
 
 
 async def _has_no_featured_offer(page: Page) -> bool:

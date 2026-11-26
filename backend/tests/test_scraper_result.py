@@ -32,6 +32,7 @@ class FakePage:
         goto_error=None,
         elements=None,
         data_prices=None,
+        only_used_offers=False,
     ):
         self.selector_text = selector_text
         # Extra elements by exact selector string, e.g. {"[data-price]": "343.00"}.
@@ -39,6 +40,8 @@ class FakePage:
         # What the data-price fallback's page script would return (already
         # filtered for other products' blocks).
         self.data_prices = data_prices or []
+        # What the Amazon "only used offers" page script would return.
+        self.only_used_offers = only_used_offers
         self.ld_json = ld_json
         self.availability = availability
         self.goto_error = goto_error
@@ -73,6 +76,8 @@ class FakePage:
     async def evaluate(self, js):
         if js == scraper._DATA_PRICE_JS:
             return self.data_prices
+        if js == scraper._ONLY_USED_OFFERS_JS:
+            return self.only_used_offers
         return self.url
 
     async def close(self):
@@ -168,6 +173,24 @@ async def test_see_all_buying_with_core_price_still_scrapes():
     )
     result = await scrape(page)
     assert result.price == 399.0
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_amazon_only_used_offers_is_unavailable():
+    # No new offer: the buy box lists only used offers, and Amazon renders the
+    # core price block inside the used row, so the default selector would match
+    # the used price (amazon.it B0D6NNRBGP: "Usato - Ottime condizioni" 480,00€).
+    page = FakePage(selector_text="480,00€", only_used_offers=True)
+    result = await scrape(page)
+    assert result.price is None
+    assert result.error == scraper.FAILURE_UNAVAILABLE
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_new_offer_alongside_used_still_scrapes():
+    result = await scrape(FakePage(selector_text="499,00€", only_used_offers=False))
+    assert result.price == 499.0
+    assert result.source == "selector"
 
 
 @pytest.mark.asyncio(loop_scope="session")
